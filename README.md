@@ -28,7 +28,7 @@ It started as a Discord translation helper, but now also supports X/Twitter and 
 - `Google Translate` - no key required, uses the public Google Translate endpoint.
 - `ChatGPT` - uses the active ChatGPT tab/session.
 - `Gemini` - requires your Gemini API key. The model selector is loaded from Gemini's `ListModels` API. `Auto` chooses the newest stable text Flash model and falls back to another compatible Flash model when the selected model is retired or temporarily unavailable. If Google blocks `ListModels` because the current region is unsupported, the popup shows a built-in fallback catalog, but direct Gemini requests remain unavailable; choose OpenRouter or another provider instead.
-- `OpenRouter` - requires your own OpenRouter API key. Supports Gemini Flash, Gemini Flash Lite, and OpenRouter Free model routing.
+- `OpenRouter` - requires your own OpenRouter API key. Supports Gemini 3.5 Flash, Gemini 3.5 Flash Lite, and OpenRouter Free model routing. Existing Gemini 2.5 selections map to the corresponding 3.5 model.
 - `MyMemory` - no email field, simple free translation endpoint.
 - `DeepL` - requires a DeepL API key.
 
@@ -45,6 +45,8 @@ LibreTranslate was removed from the popup and permissions to keep the first Chro
 7. Open the extension popup and choose your translation provider and languages.
 
 If you edit the source code, reload the extension in `chrome://extensions/` and refresh the website tab.
+
+Use **Check for updates** at the top of the popup to compare the installed version with GitHub. If a newer version is available, download the ZIP (or run `git pull` in a cloned folder), update the existing extension folder, and reload it without removing it from Chrome. The check compares `manifest.json` versions, so bump that version before publishing an update.
 
 ## How To Use
 
@@ -203,7 +205,7 @@ AI Helper - расширение для Chrome, которое помогает 
 - `Google Translate` - без ключа, использует публичный endpoint Google Translate.
 - `ChatGPT` - использует активную вкладку/сессию ChatGPT.
 - `Gemini` - нужен твой Gemini API key. Список моделей загружается через Gemini `ListModels`. Режим `Auto` выбирает самую новую стабильную текстовую Flash-модель и переключается на совместимую Flash-модель, если выбранная модель отключена или временно недоступна. Если Google блокирует `ListModels` из-за неподдерживаемого региона, popup показывает встроенный резервный каталог, но прямые запросы Gemini всё равно недоступны; в этом случае выбери OpenRouter или другого провайдера.
-- `OpenRouter` - нужен твой OpenRouter API key. Есть Gemini Flash, Gemini Flash Lite и OpenRouter Free routing.
+- `OpenRouter` - нужен твой OpenRouter API key. Есть Gemini 3.5 Flash, Gemini 3.5 Flash Lite и OpenRouter Free routing. Сохранённый выбор Gemini 2.5 автоматически заменяется соответствующей моделью 3.5.
 - `MyMemory` - без email-поля, простой бесплатный endpoint.
 - `DeepL` - нужен DeepL API key.
 
@@ -220,6 +222,8 @@ LibreTranslate убран из popup и permissions, чтобы первая Chr
 7. Открой popup расширения и выбери провайдера перевода и языки.
 
 Если меняешь код, перезагрузи расширение в `chrome://extensions/` и обнови вкладку сайта.
+
+Кнопка **Проверить обновления** вверху popup сравнивает установленную версию с GitHub. Если есть новая версия, скачай ZIP (или выполни `git pull`, если клонировал репозиторий), обнови файлы в текущей папке расширения и перезагрузи его в Chrome без удаления. Проверка сравнивает версии в `manifest.json`, поэтому перед публикацией обновления номер версии нужно повысить.
 
 ## Как пользоваться
 

@@ -91,6 +91,14 @@
 
   "geminiRegionUnsupported": { "message": "API Gemini недоступен в вашем текущем регионе. Модели ниже показаны из встроенного резервного каталога. Выбор другой модели Gemini не обойдёт региональное ограничение. Используйте OpenRouter или другого провайдера." },
 
+  "updateCheck": { "message": "Проверить обновления" },
+  "updateChecking": { "message": "Проверяем GitHub..." },
+  "updateAvailable": { "message": "Доступно обновление:" },
+  "updateCurrent": { "message": "Новых версий на GitHub нет." },
+  "updateCheckError": { "message": "Не удалось проверить обновления. Попробуй ещё раз." },
+  "updateDownload": { "message": "Скачать ZIP" },
+  "updateInstallHint": { "message": "Распакуй в текущую папку расширения, затем перезагрузи его в chrome://extensions/." },
+
   "lang_ru": { "message": "Русский" },
   "lang_en": { "message": "English" },
   "lang_uk": { "message": "Українська" },

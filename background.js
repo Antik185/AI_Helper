@@ -14,7 +14,7 @@ const DEFAULTS = {
   geminiKey: '',
   geminiModel: 'auto',
   openrouterKey: '',
-  openrouterModel: 'google/gemini-2.5-flash',
+  openrouterModel: 'google/gemini-3.5-flash',
   chatgptModel: 'auto',
   chatgptConversationUrl: '',
   aiChatProvider: 'openrouter',
@@ -914,9 +914,13 @@ async function handleXRelationshipCommand(message, sender = {}) {
 // Иначе кто-нибудь поставил бы себе claude-sonnet и слил кредиты.
 const ALLOWED_OPENROUTER_MODELS = [
   'openrouter/free',
-  'google/gemini-2.5-flash',
-  'google/gemini-2.5-flash-lite'
+  DEFAULTS.openrouterModel,
+  'google/gemini-3.5-flash-lite'
 ];
+const LEGACY_OPENROUTER_MODELS = new Map([
+  ['google/gemini-2.5-flash', DEFAULTS.openrouterModel],
+  ['google/gemini-2.5-flash-lite', 'google/gemini-3.5-flash-lite']
+]);
 
 // Публичная сборка не содержит общий OpenRouter-ключ. Для общего доступа
 // используйте собственный backend-прокси с лимитами по installation id.
@@ -925,7 +929,13 @@ const DEFAULT_FREE_OPENROUTER_KEY = '';
 
 function sanitizeOpenRouterModel(m) {
   const v = typeof m === 'string' ? m.trim() : '';
-  return ALLOWED_OPENROUTER_MODELS.includes(v) ? v : 'google/gemini-2.5-flash';
+  const model = LEGACY_OPENROUTER_MODELS.get(v) || v;
+  return ALLOWED_OPENROUTER_MODELS.includes(model) ? model : DEFAULTS.openrouterModel;
+}
+
+function openRouterReasoningOptions(model, effort = 'minimal') {
+  // Gemini 3.5 uses reasoning even on short requests, where output budgets are small.
+  return model === 'openrouter/free' ? {} : { reasoning: { effort, exclude: true } };
 }
 
 // Полные названия — ИИ-моделям так удобнее, чем кодами.
@@ -955,6 +965,7 @@ async function getSettings() {
   const stored = await chrome.storage.sync.get(DEFAULTS);
   const settings = { ...DEFAULTS, ...stored };
   if (settings.provider === 'libre') settings.provider = 'google';
+  settings.openrouterModel = sanitizeOpenRouterModel(settings.openrouterModel);
   return settings;
 }
 
@@ -1503,6 +1514,7 @@ async function translateOpenRouter(text, targetLang, sourceLang, apiKey, model) 
       model: m,
       messages,
       temperature: 0,
+      ...openRouterReasoningOptions(m),
       max_tokens: Math.min(2048, Math.max(256, Math.ceil(text.length * 1.5) + 128))
     });
 
@@ -2033,6 +2045,7 @@ async function openrouterChatStream(messages, settings, onChunk) {
       messages,
       stream: true,
       temperature: 0.7,
+      ...openRouterReasoningOptions(m, 'low'),
       max_tokens: 4096
     })
   });
@@ -2087,6 +2100,7 @@ async function openrouterChatOnce(messages, settings, temperature = 0.75, maxTok
       model: m,
       messages,
       temperature,
+      ...openRouterReasoningOptions(m),
       max_tokens: maxTokens
     })
   });

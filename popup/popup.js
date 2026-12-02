@@ -49,7 +49,7 @@ const DEFAULTS = {
   geminiKey: '',
   geminiModel: 'auto',
   openrouterKey: '',
-  openrouterModel: 'google/gemini-2.5-flash',
+  openrouterModel: 'google/gemini-3.5-flash',
   chatgptModel: 'auto',
   chatgptConversationUrl: '',
   aiChatProvider: 'openrouter',
@@ -511,6 +511,13 @@ async function refreshGeminiModelOptions({ force = false, selectedValue } = {}) 
   }
 }
 
+function resolveOpenRouterModelSelection(select, value) {
+  const model = typeof value === 'string' ? value.trim() : '';
+  return Array.from(select.options).find(option =>
+    option.value === model || option.dataset.previousValue === model
+  )?.value || DEFAULTS.openrouterModel;
+}
+
 async function load() {
   const [stored, local] = await Promise.all([
     chrome.storage.sync.get(DEFAULTS),
@@ -527,6 +534,7 @@ async function load() {
     const el = document.getElementById(key);
     if (!el || stored[key] === undefined) continue;
     if (el.type === 'checkbox') el.checked = stored[key] !== false;
+    else if (key === 'openrouterModel') el.value = resolveOpenRouterModelSelection(el, stored[key]);
     else el.value = stored[key];
   }
   showProviderFields();
@@ -585,9 +593,73 @@ async function save() {
   setAutosaveStatus('saved', 'Saved automatically');
 }
 
+const EXTENSION_VERSION_URL = 'https://raw.githubusercontent.com/Antik185/AI_Helper/main/manifest.json';
+
+function parseExtensionVersion(value) {
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/.test(value)) return null;
+  const parts = value.split('.').map(Number);
+  if (parts.every(part => part === 0) || parts.some(part => part > 65535)) return null;
+  return parts;
+}
+
+function compareExtensionVersions(left, right) {
+  const a = parseExtensionVersion(left);
+  const b = parseExtensionVersion(right);
+  if (!a || !b) throw new Error('Invalid extension version.');
+  for (let i = 0; i < 4; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff) return Math.sign(diff);
+  }
+  return 0;
+}
+
+async function fetchExtensionUpdate(installed) {
+  const response = await fetch(EXTENSION_VERSION_URL, {
+    cache: 'no-store',
+    credentials: 'omit',
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!response.ok) throw new Error(`Update check failed: HTTP ${response.status}`);
+  const { version } = await response.json();
+  return { version, available: compareExtensionVersions(version, installed) > 0 };
+}
+
+function setupExtensionUpdateCheck() {
+  const installed = chrome.runtime.getManifest().version;
+  document.getElementById('installedExtensionVersion').textContent = `v${installed}`;
+  const button = document.getElementById('checkExtensionUpdate');
+  const status = document.getElementById('extensionUpdateStatus');
+  const latest = document.getElementById('latestExtensionVersion');
+  const actions = document.getElementById('extensionUpdateActions');
+
+  function showStatus(key, version) {
+    status.dataset.i18n = key;
+    status.textContent = t(key);
+    latest.textContent = version ? `v${version}` : '';
+    latest.hidden = !version;
+    actions.hidden = !version;
+  }
+
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    showStatus('updateChecking');
+    try {
+      const { version, available } = await fetchExtensionUpdate(installed);
+      if (available) showStatus('updateAvailable', version);
+      else showStatus('updateCurrent');
+    } catch (error) {
+      console.warn('[DTH popup] update check failed:', error);
+      showStatus('updateCheckError');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 // ----- Init -----
 
 document.addEventListener('DOMContentLoaded', () => {
+  setupExtensionUpdateCheck();
   load().catch(error => {
     console.error('[DTH popup] load failed:', error);
     setAutosaveStatus('error', 'Could not load settings');

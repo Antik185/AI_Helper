@@ -215,11 +215,65 @@ function nextFrame() {
   return new Promise(r => requestAnimationFrame(() => r()));
 }
 
+function dispatchXTextareaInput(el, inputType, data) {
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data }));
+}
+
 function setXTextareaText(el, value, inputType, data) {
   // Use the native setter so React notices the change when the input event fires.
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
   setter.call(el, value);
-  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data }));
+  dispatchXTextareaInput(el, inputType, data);
+}
+
+function pasteXComposeText(el, text) {
+  const dt = new DataTransfer();
+  dt.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', {
+    clipboardData: dt,
+    bubbles: true,
+    cancelable: true
+  }));
+}
+
+async function appendXComposeText(el, chunk, canInsert) {
+  if (!canInsert()) return false;
+  if (el.matches('textarea')) {
+    const end = el.value.length;
+    el.setRangeText(chunk, end, end, 'end');
+    dispatchXTextareaInput(el, 'insertText', chunk);
+    return true;
+  }
+
+  const selection = window.getSelection();
+  if (!selection || !el.contains(document.activeElement)) return false;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: node => node.parentElement.closest('[contenteditable="false"]')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  });
+  let tail = null;
+  while (walker.nextNode()) tail = walker.currentNode;
+  if (tail) {
+    range.setStart(tail, tail.length);
+    range.collapse(true);
+  } else {
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+
+  // Send only the new chunk to the rich editor with a collapsed caret.
+  if (!selection.isCollapsed || selection.anchorNode !== range.startContainer || selection.anchorOffset !== range.startOffset) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    await nextFrame();
+    await nextFrame();
+  }
+  if (!canInsert() || !el.contains(document.activeElement)) return false;
+  pasteXComposeText(el, chunk);
+  await nextFrame();
+  return true;
 }
 
 async function replaceComposeText(el, newText) {
@@ -243,13 +297,7 @@ async function replaceComposeText(el, newText) {
   await nextFrame();
   await nextFrame();
 
-  const dt = new DataTransfer();
-  dt.setData('text/plain', newText);
-  el.dispatchEvent(new ClipboardEvent('paste', {
-    clipboardData: dt,
-    bubbles: true,
-    cancelable: true
-  }));
+  pasteXComposeText(el, newText);
 }
 
 function isVisible(el) {
@@ -2239,8 +2287,8 @@ function pickXReplyWordPace() {
   return 36 + Math.floor(Math.random() * 85);
 }
 
-function getXReplyTypingDelay(chunk, batchSize, wordPace) {
-  const base = Math.round(wordPace * (0.75 + Math.random() * 0.5)) * batchSize;
+function getXReplyTypingDelay(chunk, wordPace) {
+  const base = Math.round(wordPace * (0.75 + Math.random() * 0.5));
   if (/[\r\n]$/u.test(chunk)) return base + 180 + Math.floor(Math.random() * 420);
   if (/[\p{Sentence_Terminal}\u2026]$/u.test(chunk)) return base + 95 + Math.floor(Math.random() * 300);
   if (/[,\u2013\u2014\p{Terminal_Punctuation}]$/u.test(chunk)) return base + 55 + Math.floor(Math.random() * 140);
@@ -2262,25 +2310,28 @@ async function writeXAgentReply(compose, reply, canContinue, feedRun) {
     ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(reply), part => part.segment)
     : Array.from(reply);
   const isTextarea = compose.matches('textarea');
-  const batchSize = isTextarea ? 1 : 4;
   const readCurrent = () => isTextarea ? compose.value : readXComposeText(compose);
   let expected = readCurrent();
+  const canInsert = () => canContinue() && readCurrent() === expected;
   let written = '';
   let wordPace = pickXReplyWordPace();
   compose.focus();
 
-  for (let index = 0; index < graphemes.length; index += batchSize) {
+  for (let index = 0; index < graphemes.length; index++) {
     while (feedRun && xAgentPaused && canContinue() && readCurrent() === expected) {
       await sleep(200);
     }
-    if (!canContinue() || readCurrent() !== expected) return false;
-    const chunk = graphemes.slice(index, index + batchSize).join('');
+    if (!canInsert()) return false;
+    const chunk = graphemes[index];
     written += chunk;
-    if (isTextarea) setXTextareaText(compose, written, 'insertText', chunk);
-    else await replaceComposeText(compose, written);
+    if (index === 0 && expected) {
+      await replaceComposeText(compose, chunk);
+    } else if (!await appendXComposeText(compose, chunk, canInsert)) {
+      return false;
+    }
     expected = isTextarea ? written : normalizeXComposeText(written);
-    if (index + batchSize < graphemes.length) {
-      await sleep(getXReplyTypingDelay(chunk, batchSize, wordPace));
+    if (index + 1 < graphemes.length) {
+      await sleep(getXReplyTypingDelay(chunk, wordPace));
       if (/\s/u.test(chunk)) wordPace = pickXReplyWordPace();
     }
   }

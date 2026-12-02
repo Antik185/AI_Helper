@@ -11,23 +11,30 @@ function section(first, next) {
   return source.slice(start, end);
 }
 
-function createAgent({ afterSleep } = {}) {
+function createAgent({ afterSleep, isTextarea = true, initialText = '' } = {}) {
   let clock = 0;
-  const editor = { value: '', matches: selector => selector === 'textarea', focus() {} };
+  const field = isTextarea ? 'value' : 'textContent';
+  const editor = { [field]: initialText, matches: selector => isTextarea && selector === 'textarea', focus() {} };
   const agent = vm.createContext({
     STATE: { settings: {} },
     editor,
     inputEvents: [],
+    replacements: [],
     Math: Object.create(Math),
     xAgentPaused: false,
     xAgentNextReplyMs: null,
     performance: { now: () => clock },
     updateXAgentPanel() {},
-    setXTextareaText(compose, value, type, data) {
-      compose.value = value;
-      agent.inputEvents.push({ value, type, data, at: clock });
+    async appendXComposeText(compose, chunk, canInsert) {
+      if (!canInsert()) return false;
+      compose[field] += chunk;
+      agent.inputEvents.push({ value: compose[field], data: chunk, at: clock });
+      return true;
     },
-    async replaceComposeText(compose, value) { compose.value = value; },
+    async replaceComposeText(compose, value) {
+      agent.replacements.push(value);
+      compose[field] = value;
+    },
     async sleep(ms) {
       clock += ms;
       afterSleep?.(agent, clock);
@@ -35,6 +42,7 @@ function createAgent({ afterSleep } = {}) {
   });
   agent.Math.random = () => 0;
   vm.runInContext([
+    section('function normalizeXComposeText', 'function composeHasText'),
     section('const X_AGENT_BETWEEN_REPLIES', 'function scheduleXAgentSettingSave'),
     section('function normalizeXAgentNumber', 'function normalizeXAgentDelayPair'),
     section('function getAgentDelayRange', 'function findSubmitButton'),
@@ -117,6 +125,16 @@ test('gradual typing writes full graphemes and stops when the user edits', async
   assert.equal(agent.inputEvents.length, 3);
 });
 
+test('rich editor types one grapheme per step and replaces an existing draft only once', async () => {
+  const agent = createAgent({ isTextarea: false, initialText: 'Previous draft' });
+  const emoji = '\u{1F469}\u200D\u{1F4BB}';
+  agent.reply = 'A' + emoji + ' text';
+  assert.equal(await vm.runInContext('writeXAgentReply(editor, reply, () => true, false)', agent), true);
+  assert.deepEqual(agent.replacements, ['A']);
+  assert.deepEqual(agent.inputEvents.map(event => event.data), [emoji, ' ', 't', 'e', 'x', 't']);
+  assert.equal(agent.editor.textContent, agent.reply);
+});
+
 test('gradual typing samples a different pace for each word', async () => {
   const agent = createAgent();
   agent.Math.random = () => agent.inputEvents.length > 2 ? 0.9 : 0;
@@ -132,7 +150,7 @@ test('typing can pass through a word break or pause within a word', () => {
   const delay = (chunk, ...random) => {
     agent.chunk = chunk;
     agent.Math.random = () => random.shift() ?? 0;
-    return vm.runInContext('getXReplyTypingDelay(chunk, 1, 60)', agent);
+    return vm.runInContext('getXReplyTypingDelay(chunk, 60)', agent);
   };
   const normal = delay('a', 0.5, 0.2);
   assert.equal(delay(' ', 0.5, 0.2), normal);

@@ -92,6 +92,14 @@
 
   "geminiRegionUnsupported": { "message": "Gemini API is unavailable in your current region. The models below come from a built-in fallback catalog. Choosing another Gemini model will not bypass the regional restriction. Use OpenRouter or another provider." },
 
+  "updateCheck": { "message": "Check for updates" },
+  "updateChecking": { "message": "Checking GitHub..." },
+  "updateAvailable": { "message": "Update available:" },
+  "updateCurrent": { "message": "No newer version on GitHub." },
+  "updateCheckError": { "message": "Could not check for updates. Try again." },
+  "updateDownload": { "message": "Download ZIP" },
+  "updateInstallHint": { "message": "Extract into the existing extension folder, then reload it in chrome://extensions/." },
+
   "lang_ru": { "message": "Russian" },
   "lang_en": { "message": "English" },
   "lang_uk": { "message": "Ukrainian" },

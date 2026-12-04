@@ -482,8 +482,7 @@ async function startSession() {
   await chrome.storage.sync.set({ xAgentEnabled: true });
   const response = await callRelationship('startSession', {
     auto: true,
-    openTab: true,
-    replyToFollowers: state.replyToFollowers
+    openTab: true
   });
   state.authors = response.authors || [];
   state.session = response.session;

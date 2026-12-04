@@ -34,6 +34,7 @@ const stored = {
 };
 
 const listener = { addListener() {} };
+const synced = {};
 const openTabs = new Map();
 let nextTabId = 50;
 const chrome = {
@@ -47,7 +48,10 @@ const chrome = {
         Object.assign(stored, values);
       }
     },
-    sync: { async get() { return {}; }, async set() {} }
+    sync: {
+      async get(defaults) { return { ...defaults, ...synced }; },
+      async set(values) { Object.assign(synced, values); }
+    }
   },
   notifications: { onClicked: listener },
   runtime: { onInstalled: listener, onConnect: listener, onMessage: listener },
@@ -260,19 +264,32 @@ vm.runInContext(fs.readFileSync('background.js', 'utf8'), context, { filename: '
     "handleXRelationshipCommand({ action: 'patchAuthor', handle: 'New_User', patch: { followsBack: true } })",
     context
   );
-  const followersExcluded = await vm.runInContext(
-    "handleXRelationshipCommand({ action: 'startSession', handles: ['New_User'], auto: true, replyToFollowers: false })",
-    context
-  );
+  const followersExcluded = await command('startSession', { handles: ['New_User'], auto: true, replyToFollowers: true });
   assert.equal(followersExcluded.session.active, false);
   assert.equal(followersExcluded.session.replyToFollowers, false);
-  const followersIncluded = await vm.runInContext(
-    "handleXRelationshipCommand({ action: 'startSession', handles: ['New_User'], auto: true, replyToFollowers: true })",
-    context
-  );
+  synced.xRelationshipReplyToFollowers = true;
+  const followersIncluded = await command('startSession', { handles: ['New_User'], auto: true }, worker);
   assert.equal(followersIncluded.session.active, true);
   assert.equal(followersIncluded.session.replyToFollowers, true);
   assert.deepEqual(Array.from(followersIncluded.session.queue), ['New_User']);
+
+  const followerStep = { expectedHandle: 'New_User', expectedStartedAt: followersIncluded.session.startedAt };
+  assert.equal((await command('checkReplyAllowed', followerStep, worker)).allowed, true);
+  assert.equal((await command('checkReplyAllowed', followerStep, replacement)).allowed, false);
+  const followerDraft = { id: 'follower-draft', postId: '5555555555555555', status: 'draft' };
+  await command('addInteraction', { handle: 'New_User', interaction: followerDraft }, worker);
+  assert.equal((await command('setPending', {
+    ...followerStep, handle: 'New_User', interactionId: followerDraft.id
+  }, worker)).pendingAccepted, true);
+
+  synced.xRelationshipReplyToFollowers = false;
+  const denied = await command('checkReplyAllowed', followerStep, worker);
+  assert.equal(denied.allowed, false);
+  assert.equal(denied.reason, 'followsBack');
+  const skipped = await command('advanceSession', { ...followerStep, reason: 'followsBack' }, worker);
+  assert.equal(skipped.advanced, true);
+  assert.equal(skipped.session.active, false);
+  assert.equal(skipped.authors.find(author => author.id === 'new_user').interactions[0].status, 'skipped');
 
   const xContentSource = fs.readFileSync('x-content.js', 'utf8');
   const labelsStart = xContentSource.indexOf('const X_FOLLOWS_BACK_LABELS');

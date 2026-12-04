@@ -1050,6 +1050,19 @@ function xRelationshipCommand(action, payload = {}) {
   return callBackground({ type: 'xRelationship', action, ...payload });
 }
 
+async function checkXRelationshipReplyAllowed(author, startedAt) {
+  if (trackedXAuthor(author.handle)?.followsBack !== true && detectXFollowsBack(author.handle)) {
+    await xRelationshipCommand('patchAuthor', {
+      handle: author.handle,
+      patch: { followsBack: true, lastCheckedAt: new Date().toISOString() }
+    });
+  }
+  return xRelationshipCommand('checkReplyAllowed', {
+    expectedHandle: author.handle,
+    expectedStartedAt: startedAt
+  });
+}
+
 async function rememberXAgentProcessedPostIds(postIds) {
   const ids = Array.from(new Set((postIds || []).map(getXPostId).filter(Boolean)));
   if (!ids.length) return;
@@ -1212,6 +1225,7 @@ function normalizeXProfileLabel(value) {
   return String(value || '')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\s+/g, ' ')
+    .trim()
     .replace(/[.:·•]+$/g, '')
     .trim()
     .toLocaleLowerCase();
@@ -1224,12 +1238,14 @@ function isXFollowsBackLabel(value) {
 function detectXFollowsBack(handle = currentXProfileHandle()) {
   const identity = findXProfileIdentity(handle);
   if (!identity) return false;
-  const scope = identity.parentElement || identity;
-  const candidates = [identity, ...scope.querySelectorAll('span, [aria-label], [title]')];
-  return candidates.filter(isVisible).some(element => {
-    return isXFollowsBackLabel(element.textContent)
-      || isXFollowsBackLabel(element.getAttribute?.('aria-label'))
-      || isXFollowsBackLabel(element.getAttribute?.('title'));
+  const scope = identity.closest('[data-testid="primaryColumn"]') || identity.closest('main') || identity;
+  const firstPost = scope.querySelector(TWEET_SELECTOR);
+  return Array.from(scope.querySelectorAll('span, div, small, [data-slot="badge"], [aria-label], [title]')).some(element => {
+    if (!isXFollowsBackLabel(element.textContent) && !isXFollowsBackLabel(element.getAttribute('aria-label'))
+      && !isXFollowsBackLabel(element.getAttribute('title'))) return false;
+    if (element.closest('article, [data-testid="UserCell"], [data-testid="sidebarColumn"], aside, [role="dialog"], [hidden], [inert], [aria-hidden="true"]')) return false;
+    if (firstPost && !(element.compareDocumentPosition(firstPost) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+    return isVisible(element);
   });
 }
 
@@ -1375,17 +1391,17 @@ function scheduleXRelationshipScan(delay = 500) {
   }, delay);
 }
 
-async function refreshCurrentXRelationshipProfile(force = false) {
+async function refreshCurrentXRelationshipProfile(force = false, profile = null) {
   const handle = currentXProfileHandle();
   const author = trackedXAuthor(handle);
   if (!author) return;
   const now = Date.now();
   if (!force && now - xRelationshipProfileCheckedAt < 30000) return;
   if (!findXProfileIdentity(handle)) return;
-  const following = readXProfileFollowing(handle) ?? author.following;
+  const following = profile?.following ?? readXProfileFollowing(handle) ?? author.following;
   // Follow-back is treated as achieved once observed. A temporarily incomplete
   // profile render must not downgrade the saved success state.
-  const followsBack = detectXFollowsBack(handle) || author.followsBack === true;
+  const followsBack = profile?.followsBack === true || detectXFollowsBack(handle) || author.followsBack === true;
   const changed = following !== author.following || followsBack !== author.followsBack;
   const lastChecked = Date.parse(author.lastCheckedAt || '') || 0;
   const checkDue = now - lastChecked > 5 * 60 * 1000;
@@ -1394,7 +1410,7 @@ async function refreshCurrentXRelationshipProfile(force = false) {
   await xRelationshipCommand('patchAuthor', {
     handle: author.handle,
     patch: {
-      displayName: getCurrentXProfileDisplayName(author.handle) || author.displayName,
+      displayName: profile?.displayName || getCurrentXProfileDisplayName(author.handle) || author.displayName,
       following,
       followsBack,
       lastCheckedAt: new Date().toISOString()
@@ -1403,21 +1419,23 @@ async function refreshCurrentXRelationshipProfile(force = false) {
   await refreshXRelationshipState();
 }
 
-async function inspectCurrentXProfileForCrm(expectedHandle) {
+async function inspectCurrentXProfileForCrm(expectedHandle, canContinue = () => true) {
   const expected = normalizeXHandle(expectedHandle);
   if (!expected) return { ready: false, error: 'Invalid X handle.' };
   let profileSeenAt = 0;
   for (let attempt = 0; attempt < 60; attempt++) {
+    if (!canContinue()) return { ready: false, cancelled: true };
     const following = readXProfileFollowing(expected);
-    if (following !== null) {
+    const followsBack = detectXFollowsBack(expected);
+    if (following !== null || followsBack) {
       if (!profileSeenAt) profileSeenAt = Date.now();
-      if (Date.now() - profileSeenAt >= 500) {
+      if (followsBack || Date.now() - profileSeenAt >= 1500) {
         return {
           ready: true,
           handle: expected,
           displayName: getCurrentXProfileDisplayName(expected),
           following,
-          followsBack: detectXFollowsBack(expected)
+          followsBack
         };
       }
     } else {
@@ -2218,7 +2236,7 @@ async function openReplyComposer(article, preferredCompose = null) {
   return compose;
 }
 
-async function maybeSubmitReply(compose, expectedText, forceDraft = false, forceSubmit = false) {
+async function maybeSubmitReply(compose, expectedText, forceDraft = false, forceSubmit = false, beforeSubmit = null) {
   if (forceDraft) return false;
   if (!forceSubmit && (!STATE.settings || STATE.settings.xAgentAutoSubmit !== true)) return false;
   if (forceSubmit && xRelationshipAutomationStopRequested) return false;
@@ -2226,6 +2244,7 @@ async function maybeSubmitReply(compose, expectedText, forceDraft = false, force
   if (xAgentRunning && xAgentStopRequested) return false;
   const submit = await waitForSubmitButton(compose);
   if (!submit) throw new Error('Submit button not found.');
+  if (beforeSubmit && !await beforeSubmit()) return false;
   if ((forceSubmit && xRelationshipAutomationStopRequested) || (xAgentRunning && xAgentStopRequested)) return false;
   if (readXComposeText(compose) !== expectedText) {
     throw new Error('The reply text changed before sending. Review the draft in X.');
@@ -2366,9 +2385,15 @@ async function runXAgentReply(article, btn, options = {}) {
   const canRun = () => STATE.settings?.xAgentEnabled === true
     && (!feedRun || !xAgentStopRequested)
     && (!relationshipStep || (!xRelationshipAutomationStopRequested && getXRelationshipAutomationStep() === relationshipStep));
+  let blockedReason = '';
+  const checkReplyPermission = async () => {
+    const permission = await checkXRelationshipReplyAllowed(relationshipAuthor, expectedStartedAt);
+    blockedReason = permission.allowed === true ? '' : permission.reason || 'staleStep';
+    return permission.allowed === true && canRun();
+  };
   const cancelReply = () => {
     setAgentButtonState(btn, 'idle');
-    return { ok: false, cancelled: true, tweet: payload };
+    return { ok: false, cancelled: true, reason: blockedReason, tweet: payload };
   };
   try {
     if (options.relationshipAuthor && !relationshipStep) return cancelReply();
@@ -2383,6 +2408,7 @@ async function runXAgentReply(article, btn, options = {}) {
         getRandomAgentDelayMs(X_RELATIONSHIP_READ_DELAY), canReadPost, 'Reading post'
       );
       if (!ready) return cancelReply();
+      if (!await checkReplyPermission()) return cancelReply();
       updateXAgentPanel('Generating reply');
     }
     const resp = await callBackground({
@@ -2449,8 +2475,10 @@ async function runXAgentReply(article, btn, options = {}) {
       compose,
       reply,
       options.forceDraft === true,
-      options.forceSubmit === true
+      options.forceSubmit === true,
+      relationshipStep ? checkReplyPermission : null
     );
+    if (!submission && (blockedReason || !canRun())) return cancelReply();
     if (submission && !await waitForXReplySubmission(compose, submission)) {
       throw new Error('X did not confirm the reply submission. The CRM draft was kept for review.');
     }
@@ -2618,9 +2646,14 @@ async function runXRelationshipAutomation() {
       return;
     }
 
+    const stillCurrent = () => !xRelationshipAutomationStopRequested
+      && getXRelationshipAutomationStep() === initialStep
+      && currentXProfileHandle().toLowerCase() === initialAuthorId;
     updateXAgentPanel(`Relationship · checking @${author.handle}`);
-    await sleep(650);
-    await refreshCurrentXRelationshipProfile(true);
+    const profile = author.followsBack ? null : await inspectCurrentXProfileForCrm(author.handle, stillCurrent);
+    if (!stillCurrent() || profile?.cancelled) return;
+    if (profile && !profile.ready) throw new Error(profile.error);
+    await refreshCurrentXRelationshipProfile(true, profile);
     await refreshXRelationshipState(false);
     author = currentXRelationshipAuthor();
     session = xRelationshipState.session;
@@ -2628,7 +2661,24 @@ async function runXRelationshipAutomation() {
       return;
     }
 
-    if (xRelationshipAutomationStopRequested || getXRelationshipAutomationStep(author) !== initialStep) return;
+    if (!stillCurrent()) return;
+    const pending = currentXRelationshipPending();
+    if (pending?.interaction.status === 'sent') {
+      const waited = await waitForXRelationshipDelay(getRandomAgentDelayMs(), initialStep);
+      if (waited) await completeCurrentXRelationshipAuthor(initialStep);
+      return;
+    }
+
+    const permission = await checkXRelationshipReplyAllowed(author, session.startedAt);
+    if (!stillCurrent()) return;
+    if (!permission.allowed) {
+      if (permission.reason === 'followsBack') {
+        scheduleAgain = !await skipXRelationshipFollower(author, initialStep);
+      }
+      return;
+    }
+    if (pending) throw new Error('An unsent Relationship draft already exists. Send it or press Skip.');
+
     if (STATE.settings?.xRelationshipAutoFollow === true) {
       updateXAgentPanel(`Relationship · following @${author.handle}`);
       const followState = await followCurrentXRelationshipAuthor(author.handle);
@@ -2653,22 +2703,6 @@ async function runXRelationshipAutomation() {
       return;
     }
 
-    const pending = currentXRelationshipPending();
-    if (pending) {
-      if (pending.interaction.status === 'sent') {
-        const waited = await waitForXRelationshipDelay(getRandomAgentDelayMs(), initialStep);
-        if (waited) await completeCurrentXRelationshipAuthor(initialStep);
-        return;
-      }
-      throw new Error('An unsent Relationship draft already exists. Send it or press Skip.');
-    }
-
-    if (author.followsBack && session.replyToFollowers !== true) {
-      showXRelationshipToast(`@${author.handle} follows you · moving to next author`);
-      await completeCurrentXRelationshipAuthor(initialStep, 'followsBack');
-      return;
-    }
-
     updateXAgentPanel(`Relationship · finding a new post by @${author.handle}`);
     const article = await findNextXRelationshipTarget(author);
     if (!article) {
@@ -2688,7 +2722,10 @@ async function runXRelationshipAutomation() {
       throwOnError: false,
       silent: true
     });
-    if (result?.cancelled) return;
+    if (result?.cancelled) {
+      if (result.reason === 'followsBack') scheduleAgain = !await skipXRelationshipFollower(author, initialStep);
+      return;
+    }
     if (!result?.ok) throw new Error(result?.error || 'AI reply failed.');
     if (!result.sent) throw new Error('Reply was prepared but X did not confirm sending it.');
 
@@ -2734,10 +2771,7 @@ async function startXRelationshipSession() {
   xRelationshipAutomationStopRequested = false;
   xRelationshipAutomationBlockedStep = '';
   await syncRecentXRepliesFromApi();
-  const response = await xRelationshipCommand('startSession', {
-    auto: true,
-    replyToFollowers: STATE.settings?.xRelationshipReplyToFollowers === true
-  });
+  const response = await xRelationshipCommand('startSession', { auto: true });
   xRelationshipState = { authors: response.authors || [], session: response.session || null };
   updateXRelationshipControls();
   if (!currentXRelationshipAuthor()) {
@@ -2828,6 +2862,12 @@ async function completeCurrentXRelationshipAuthor(expectedStep = '', reason = 'r
   return true;
 }
 
+async function skipXRelationshipFollower(author, expectedStep) {
+  const advanced = await completeCurrentXRelationshipAuthor(expectedStep, 'followsBack');
+  if (advanced) showXRelationshipToast(`@${author.handle} follows you · skipped`);
+  return advanced === true;
+}
+
 async function skipCurrentXRelationshipAuthor() {
   const author = currentXRelationshipAuthor();
   if (!author) return;
@@ -2869,9 +2909,7 @@ function updateXRelationshipControls() {
   if (!section) return;
   const author = currentXRelationshipAuthor();
   const pending = currentXRelationshipPending();
-  const replyToFollowers = xRelationshipState.session?.active
-    ? xRelationshipState.session.replyToFollowers === true
-    : STATE.settings?.xRelationshipReplyToFollowers === true;
+  const replyToFollowers = STATE.settings?.xRelationshipReplyToFollowers === true;
   const count = xRelationshipState.authors.filter(item => {
     return item.status !== 'archived' && (replyToFollowers || !item.followsBack);
   }).length;
@@ -3498,6 +3536,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     || changes.targetLang !== undefined;
   loadSettings().then(() => {
     if (postTranslationChanged) clearXPostTranslateButtons();
+    if (changes.xRelationshipReplyToFollowers) {
+      updateXRelationshipControls();
+      scheduleXRelationshipAutomation();
+    }
     scheduleXPostTranslateScan(100);
     if (STATE.settings && STATE.settings.xAgentEnabled === true) {
       ensureXAgentPanel();

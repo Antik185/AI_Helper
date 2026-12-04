@@ -659,6 +659,11 @@ async function resumeXRelationshipTab(session, author) {
   return tab.id;
 }
 
+async function getXRelationshipReplyToFollowers() {
+  const settings = await chrome.storage.sync.get({ xRelationshipReplyToFollowers: false });
+  return settings.xRelationshipReplyToFollowers === true;
+}
+
 async function handleXRelationshipCommand(message, sender = {}) {
   const action = relationshipText(message.action, 60);
   const tabId = sender.tab?.id ?? null;
@@ -692,6 +697,14 @@ async function handleXRelationshipCommand(message, sender = {}) {
     const matchesStep = () => state.session.active && tabId !== null && state.session.workerTabId === tabId
       && state.session.startedAt === message.expectedStartedAt
       && currentAuthor?.id === normalizeRelationshipHandle(message.expectedHandle).toLowerCase();
+
+    if (action === 'checkReplyAllowed') {
+      if (!matchesStep()) return { allowed: false };
+      if (currentAuthor.followsBack && !await getXRelationshipReplyToFollowers()) {
+        return { allowed: false, reason: 'followsBack' };
+      }
+      return { allowed: true };
+    }
 
     if (action === 'upsertAuthor') {
       const incoming = normalizeRelationshipAuthor(message.author || {});
@@ -823,10 +836,7 @@ async function handleXRelationshipCommand(message, sender = {}) {
         ? message.handles.map(normalizeRelationshipHandle).filter(Boolean)
         : [];
       const requestedIds = new Set(requested.map(handle => handle.toLowerCase()));
-      const settings = await getSettings();
-      const replyToFollowers = typeof message.replyToFollowers === 'boolean'
-        ? message.replyToFollowers
-        : settings.xRelationshipReplyToFollowers === true;
+      const replyToFollowers = await getXRelationshipReplyToFollowers();
       const queue = state.authors
         .filter(author => author.status !== 'archived' && (replyToFollowers || !author.followsBack))
         .filter(author => !requestedIds.size || requestedIds.has(author.id))
@@ -875,9 +885,10 @@ async function handleXRelationshipCommand(message, sender = {}) {
           if (pending) return { ...state, advanced: false };
           break;
         case 'followsBack':
-          if (pending || !currentAuthor.followsBack || state.session.replyToFollowers) {
+          if (!currentAuthor.followsBack || await getXRelationshipReplyToFollowers()) {
             return { ...state, advanced: false };
           }
+          if (pending && pending.status !== 'sent') pending.status = 'skipped';
           break;
         default:
           if (pending?.status !== 'sent') return { ...state, advanced: false };
